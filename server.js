@@ -1,7 +1,11 @@
 import http from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { access, constants, readFile, rename, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { extname } from 'node:path';
+
+// import.meta.main (used below to start the server) arrived in Node 24.2; without it the server would exit silently
+if (!('main' in import.meta)) throw new Error(`Node 24.2 or newer is required; this is ${process.version}.`);
 
 try { process.loadEnvFile(); } catch {} // hosts set env vars directly, so .env is optional
 
@@ -27,6 +31,13 @@ try { cache = JSON.parse(await readFile(CACHE_FILE, 'utf8')); } catch {}
 // Saved jobs + application status, one list per login ({ esha: [...], dev: [...] }), shared by all of that login's devices.
 // SAVED_FILE lets a host point this at a persistent disk; relative paths are next to server.js.
 const SAVED_FILE = new URL(process.env.SAVED_FILE || './saved.json', import.meta.url);
+// Fail the deploy loudly rather than run with every save quietly failing (e.g. disk mounted at a different path)
+try {
+  await access(new URL('.', SAVED_FILE), constants.W_OK);
+} catch {
+  throw new Error(`Can't save jobs to ${fileURLToPath(SAVED_FILE)}: that folder doesn't exist or isn't writable. `
+    + 'Check SAVED_FILE matches where the persistent disk is mounted.');
+}
 let saved = {};
 try {
   saved = JSON.parse(await readFile(SAVED_FILE, 'utf8'));

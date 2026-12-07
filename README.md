@@ -12,7 +12,7 @@ React + Vite front end (`src/`), small Node server (`server.js`) that holds the 
 
 ## Run locally
 
-Needs Node 24+.
+Needs Node 24.2+.
 
 ```bash
 npm install
