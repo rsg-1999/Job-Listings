@@ -29,22 +29,46 @@ let cache = {};
 try { cache = JSON.parse(await readFile(CACHE_FILE, 'utf8')); } catch {}
 
 // Saved jobs + application status, one list per login ({ esha: [...], dev: [...] }), shared by all of that login's devices.
+// Stored in Upstash Redis when its two env vars are set (free hosts have no lasting disk), otherwise in a local file.
+// shortcut: the list is read once at startup and kept in memory, so this assumes one server instance (true on free tiers).
+const UPSTASH_URL = process.env.UPSTASH_REDIS_REST_URL;
+const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
+if (!UPSTASH_URL !== !UPSTASH_TOKEN) {
+  throw new Error('Set both UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN, or neither.');
+}
+const SAVED_KEY = 'saved-jobs';
+
+// One Redis command over Upstash's REST API, e.g. ['GET', 'saved-jobs']
+async function redis(command) {
+  const res = await fetch(UPSTASH_URL, {
+    method: 'POST', headers: { Authorization: `Bearer ${UPSTASH_TOKEN}` }, body: JSON.stringify(command),
+  }).catch(e => { throw new Error(`Can't reach Upstash at ${UPSTASH_URL} (${e.cause?.code || e.message})`); });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.error) throw new Error(`Upstash ${res.status}: ${body.error || 'request failed'}`);
+  return body.result;
+}
+
 // SAVED_FILE lets a host point this at a persistent disk; relative paths are next to server.js.
 const SAVED_FILE = new URL(process.env.SAVED_FILE || './saved.json', import.meta.url);
-// Fail the deploy loudly rather than run with every save quietly failing (e.g. disk mounted at a different path)
-try {
-  await access(new URL('.', SAVED_FILE), constants.W_OK);
-} catch {
-  throw new Error(`Can't save jobs to ${fileURLToPath(SAVED_FILE)}: that folder doesn't exist or isn't writable. `
-    + 'Check SAVED_FILE matches where the persistent disk is mounted.');
-}
 let saved = {};
-try {
-  saved = JSON.parse(await readFile(SAVED_FILE, 'utf8'));
-  if (Array.isArray(saved)) saved = { esha: saved }; // file from before per-login lists
-} catch (e) {
-  if (e.code !== 'ENOENT') throw e; // unreadable file: stop rather than start empty and overwrite her list
+if (UPSTASH_URL) {
+  // A failed read stops the server rather than starting empty and overwriting her list
+  saved = JSON.parse(await redis(['GET', SAVED_KEY]) ?? '{}');
+} else {
+  // Fail the deploy loudly rather than run with every save quietly failing (e.g. disk mounted at a different path)
+  try {
+    await access(new URL('.', SAVED_FILE), constants.W_OK);
+  } catch {
+    throw new Error(`Can't save jobs to ${fileURLToPath(SAVED_FILE)}: that folder doesn't exist or isn't writable. `
+      + 'Check SAVED_FILE matches where the persistent disk is mounted.');
+  }
+  try {
+    saved = JSON.parse(await readFile(SAVED_FILE, 'utf8'));
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e; // unreadable file: stop rather than start empty and overwrite her list
+  }
 }
+if (Array.isArray(saved)) saved = { esha: saved }; // stored before per-login lists
 
 const SAVED_FIELDS = ['title', 'company', 'location', 'posted', 'link', 'via', 'source', 'status', 'statusAt'];
 // Trust boundary: keep only known text fields, capped, from a list of sane size
@@ -55,11 +79,13 @@ export function cleanSaved(list) {
   ));
 }
 
-// One write at a time; write a temp file then rename so a crash can't leave half a file
+// One write at a time, so an older list can't land after a newer one.
+// File: write a temp file then rename so a crash can't leave half a file.
 let writing = Promise.resolve();
 function persistSaved() {
   const tmp = new URL(SAVED_FILE.href + '.tmp');
   writing = writing.catch(() => {}).then(async () => {
+    if (UPSTASH_URL) return redis(['SET', SAVED_KEY, JSON.stringify(saved)]);
     await writeFile(tmp, JSON.stringify(saved));
     await rename(tmp, SAVED_FILE);
   });
