@@ -215,7 +215,7 @@ export default function App() {
       <main>
         <form onSubmit={e => { e.preventDefault(); search(); }}>
           <label>Job title
-            <input required maxLength={100} placeholder="e.g. Data Analyst" value={form.title} onChange={update('title')} />
+            <input required maxLength={100} placeholder="e.g. Hospital Operations Manager" value={form.title} onChange={update('title')} />
           </label>
           <label>Country
             <select value={form.country} onChange={update('country')}>
