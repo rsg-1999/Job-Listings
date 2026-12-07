@@ -1,0 +1,5 @@
+.env
+cache.json
+saved.json*
+node_modules/
+dist/
